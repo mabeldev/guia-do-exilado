@@ -23,6 +23,192 @@ const byName = (n) => fixtureText(fixtures, n);
 const EXACT = 0;
 const BROAD = 10;
 
+const { suggestFilters } = await import('../renderer/src/web/price-check/filters/smart-filters.ts');
+const { estimatePrice } = await import('../renderer/src/web/price-check/trade/estimate.ts');
+
+{
+  function stat(key, value, tier) {
+    return {
+      key,
+      value,
+      tier,
+      kind: 'stat',
+      tag: 'explicit',
+      tradeId: 'explicit.' + key,
+      min: Math.floor(value * 0.9),
+      max: null,
+      enabled: false,
+    };
+  }
+  function prop(propKey, value) {
+    return {
+      key: 'prop:' + propKey,
+      kind: 'prop',
+      tag: 'property',
+      propKey,
+      value,
+      min: value * 0.9,
+      max: null,
+      enabled: true,
+    };
+  }
+  function plan(stats, category = 'accessory.ring') {
+    const filters = {
+      rarity: {},
+      ilvl: {},
+      quality: {},
+      sockets: {},
+      reqLevel: {},
+      gemLevel: {},
+      gemSockets: {},
+      tier: {},
+      mirrored: 'any',
+    };
+    return {
+      category,
+      mode: 'search',
+      preset: 'pseudo',
+      rarity: 'Rare',
+      filters,
+      stats: [...pseudoFilters(stats, 10), ...stats],
+    };
+  }
+  const active = (p) =>
+    buildSearchQuery(p, 'securable', '').query.stats[0].filters.filter((x) => !x.disabled);
+  const keys = (p) =>
+    Array.from(
+      p.stats.filter((x) => x.enabled),
+      (x) => x.key,
+    );
+
+  test('filtros inteligentes: defesa, vida, atributos e resistências sem duplicar mods', () => {
+    const ele = 'pseudo.pseudo_total_elemental_resistance';
+    const helm = plan(
+      [
+        stat('# to maximum life', 158, 3),
+        stat('# to strength', 24, 4),
+        stat('# to intelligence', 26, 4),
+        stat('#% to cold resistance', 35, 3),
+        { ...prop('ar', 728), orig: 728, text: 'Armour: 728' },
+        stat('# to armour', 173, 2),
+        stat('#% increased armour', 33, 2),
+      ],
+      'armour.helmet',
+    );
+    const helmet = suggestFilters(applyQuality(helm, { quality: 0, mods: [] }, 20, 10), 10);
+    assert.equal(helmet.stats.find((r) => r.propKey === 'ar').value, 873);
+    assert.equal(
+      applyQuality(helmet, { quality: 0, mods: [] }, null, 10).stats.find((r) => r.propKey === 'ar')
+        .value,
+      728,
+    );
+    assert.deepEqual(
+      Object.fromEntries(helmet.stats.filter((r) => r.enabled).map((r) => [r.key, r.value])),
+      {
+        'pseudo.pseudo_total_attributes': 50,
+        'pseudo.pseudo_total_life': 206,
+        [ele]: 35,
+        'prop:ar': 873,
+      },
+    );
+    assert.equal(active(helmet).length, 3);
+    assert.equal(active(helmet).find((r) => r.id.endsWith('total_attributes')).value.min, 45);
+
+    assert.equal(suggestFilters({ ...helm, rarity: 'Unique' }, 10), null);
+    assert.equal(suggestFilters({ ...helm, preset: 'base' }, 10), null);
+    assert.equal(suggestFilters({ ...helm, statsIgnored: true }, 10), null);
+  });
+  test('aljava: duas somas independentes e filtros editáveis', () => {
+    const attack = (name, id, lo, hi, tier) => ({
+      ...stat('adds # to # ' + name + ' damage to attacks', (lo + hi) / 2, tier),
+      tradeId: 'explicit.stat_' + id,
+    });
+    const quiver = plan(
+      [
+        stat('# to dexterity', 25, 3),
+        stat('#% increased magnitude of poison you inflict', 21),
+        attack('physical', 3032590688, 10, 13, 4),
+        attack('fire', 1573130764, 23, 35, 1),
+        attack('cold', 4067062424, 13, 20, 3),
+        stat('#% increased critical hit chance for attacks', 29, 3),
+        stat('bow attacks have #% surpassing chance to fire an additional projectile', 36, 2),
+      ],
+      'armour.quiver',
+    );
+    const q = suggestFilters(quiver, 10);
+    const weighted = (p) =>
+      buildSearchQuery(p, 'online', '').query.stats.filter((g) => g.type.startsWith('weight'));
+    assert.equal(keys(q).length, 4);
+    assert.equal(active(q).length, 2);
+    assert(keys(q).some((k) => k.includes('critical')));
+    assert(keys(q).some((k) => k.includes('projectile')));
+    assert.equal(q.stats.find((r) => r.key.endsWith('total_attributes')).value, 25);
+    assert.deepEqual(
+      Array.from(
+        q.stats.filter((r) => r.weights),
+        (r) => r.value,
+      ),
+      [11.5, 45.5],
+    );
+    assert.deepEqual(
+      Array.from(weighted(q), (g) => g.type),
+      ['weight', 'weight2'],
+    );
+    assert.deepEqual(
+      Array.from(weighted(q), (g) => g.value.min),
+      [10.35, 40.95],
+    );
+    assert(weighted(q)[1].filters.some((r) => r.id === 'explicit.stat_1754445556'));
+    assert(!JSON.stringify(buildSearchQuery(q, 'online', '')).includes('pseudo_adds'));
+    assert.deepEqual(
+      Array.from(weighted(applyRange(suggestFilters(quiver, 10), 0)), (g) => g.value.min),
+      [11.5, 45.5],
+    );
+    q.stats.find((r) => r.weights).enabled = false;
+    assert.equal(weighted(q).length, 1);
+    assert.equal(weighted(q)[0].type, 'weight');
+    const mixed = suggestFilters(
+      plan(
+        [attack('physical', 3032590688, 10, 13, 4), attack('chaos', 674553446, 4, 6, 3)],
+        'armour.quiver',
+      ),
+      10,
+    );
+    assert.equal(weighted(mixed).length, 1);
+    assert.equal(mixed.stats.find((r) => r.weights).value, 16.5);
+    assert.equal(weighted(quiver).length, 0);
+  });
+  test('estimativa local: descarta preços extremos, agrupa vendedores e aceita uma referência', () => {
+    const estimate = (...prices) =>
+      estimatePrice(
+        prices.map((div, i) => ({ div, account: String(i) })),
+        40,
+      );
+    assert.equal(estimate(null, 0), null);
+    assert.equal(estimate(1).level, 'low');
+    assert.equal(estimate(1, 3).mid, 2);
+    assert.equal(estimate(0.01, 9, 10, 10, 11, 500).n, 4);
+    assert.equal(
+      estimatePrice(
+        [
+          { account: 'a', div: 2 },
+          { account: 'a', div: 4 },
+        ],
+        3,
+      ).n,
+      1,
+    );
+    const magic = {
+      ...plan(
+        [stat('# to level of all spell skills', 4), stat('#% increased light radius', 50, 1)],
+        'weapon.wand',
+      ),
+      rarity: 'Magic',
+    };
+    assert.deepEqual(keys(suggestFilters(magic, 10)), ['# to level of all spell skills']);
+  });
+}
+
 // Range sanity shared by every plan.
 function checkRanges(label, plan, range) {
   for (const s of plan.stats) {

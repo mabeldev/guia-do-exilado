@@ -13,6 +13,8 @@ import { socketedAugments } from './item-editor/price-extraction';
 import { PriceDataService, type AnointData, type Augment } from './trade/price-data.service';
 import { PriceService } from './trade/price.service';
 
+import { suggestFilters } from './filters/smart-filters';
+
 // 100% takes the minimum of its defense and damage down to 0.
 const NORMAL_ITEM_RANGE_PCT = 100;
 
@@ -189,6 +191,10 @@ export class PriceCheckState {
   }
 
   private withDefaults(plan: PricePlan): PricePlan {
+    if (this.cfg.config().price.smartFilters) {
+      const smart = suggestFilters(plan, this.rangePct());
+      if (smart) return smart;
+    }
     if (!this.cfg.config().price.defaultAll || plan.mode !== 'search' || plan.statsIgnored) return plan;
     return { ...plan, stats: plan.stats.map((s) => (s.kind === 'stat' && !s.hidden && s.tradeId ? { ...s, enabled: true } : s)) };
   }

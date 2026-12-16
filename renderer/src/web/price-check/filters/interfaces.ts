@@ -3,6 +3,8 @@ export type Listing = 'securable' | 'available' | 'online' | 'any';
 type StatKind = 'stat' | 'prop' | 'map';
 
 export interface StatFilter {
+  weights?: string[];
+  sourceCount?: number;
   key: string;
   kind: StatKind;
   tradeId: string;
@@ -108,6 +110,7 @@ export type PricePreset = 'pseudo' | 'base';
 type PriceMode = 'bulk' | 'search' | 'unsupported';
 
 export interface PricePlan {
+  smartComparison?: boolean;
   mode: PriceMode;
   title: string;
   subtitle: string;

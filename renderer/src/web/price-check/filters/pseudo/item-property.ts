@@ -70,14 +70,14 @@ function increasedFor(item: ParsedItem, kind: 'ar' | 'ev' | 'es' | 'pdps'): numb
   return sum;
 }
 
-// base = total / (1 + (quality + % increased)); new = base * (1 + (new + % increased)).
+// Defences already include local modifiers. Scale the displayed total by the quality ratio.
 export function applyQuality(plan: PricePlan, item: ParsedItem, quality: number | null, range: number): PricePlan {
   const oldQ = item.quality ?? 0;
   const newQ = quality ?? oldQ;
   const stats = plan.stats.map((s) => {
     if (s.kind !== 'prop' || !s.propKey || s.orig === undefined || !['ar', 'ev', 'es', 'pdps'].includes(s.propKey)) return s;
     const inc = increasedFor(item, s.propKey as 'ar' | 'ev' | 'es' | 'pdps');
-    const v = s.orig * ((100 + newQ + inc) / (100 + oldQ + inc));
+    const v = s.propKey === 'pdps' ? s.orig * ((100 + newQ + inc) / (100 + oldQ + inc)) : Math.floor((s.orig * (100 + newQ)) / (100 + oldQ));
     const r = withRange(v, range);
     const label = s.text.split(':')[0];
     const shown = s.propKey === 'pdps' ? v.toFixed(1) : String(Math.round(v));
