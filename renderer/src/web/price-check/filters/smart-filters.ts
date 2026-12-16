@@ -61,7 +61,7 @@ function groupStats(stats: StatFilter[], range: number): StatFilter[] {
       min: smartMinimum(value, range),
       max: null,
       weights,
-      sourceCount: sources.length,
+      sourceKeys: sources.map((r) => r.key),
     });
   }
   if (attrs.length) add('total_attributes', 'total to Attributes', total, attrs);
@@ -97,12 +97,185 @@ function groupStats(stats: StatFilter[], range: number): StatFilter[] {
   ];
 }
 
+export function displayScore(score: number): string {
+  return (Math.round(score * 10) / 10).toFixed(1);
+}
+
 export function smartMinimum(value: number, range: number) {
   const factor = Number.isInteger(value) ? 1 : 100;
   return Math.round((value * (100 - range) * factor) / 100) / factor;
 }
 
-export function suggestFilters(plan: PricePlan, range: number): PricePlan | null {
+type Weights = Record<string, number>;
+type Tiers = Record<string, Record<string, [number[], string[]]>>;
+const attack = {
+  damage: 3,
+  critical: 3,
+  attack: 2,
+  elemental: 2,
+  physical: 2,
+  caster: 2,
+  speed: 2,
+  life: 1,
+  mana: -1,
+  defences: -1,
+  minion: -2,
+};
+const defence = {
+  defences: 3,
+  resistance: 3,
+  life: 2,
+  attribute: 2,
+  mana: 1,
+  critical: -1,
+  attack: -1,
+  minion: -2,
+};
+const armour = {
+  resistance: 3,
+  attribute: 2,
+  life: 2,
+  defences: 2,
+  mana: -1,
+  critical: -1,
+  minion: -2,
+};
+const caster = {
+  caster: 3,
+  critical: 3,
+  elemental: 2,
+  life: 1,
+  defences: 1,
+  mana: -1,
+  attack: -2,
+  minion: -2,
+};
+const profiles: Record<string, Weights> = {
+  amulet: { gem: 3, damage: 3, critical: 2, resistance: 2, defences: 2, attribute: 1, mana: -1 },
+  ring: {
+    resistance: 3,
+    life: 3,
+    attribute: 2,
+    critical: 2,
+    damage: 2,
+    speed: 1,
+    mana: -1,
+    minion: -2,
+  },
+  belt: armour,
+  helmet: armour,
+  chest: armour,
+  shield: defence,
+  buckler: defence,
+  focus: defence,
+  boots: {
+    speed: 3,
+    resistance: 2,
+    life: 2,
+    defences: 2,
+    attribute: 1,
+    mana: -1,
+    minion: -2,
+    caster: -2,
+  },
+  gloves: {
+    damage: 3,
+    attack: 3,
+    elemental: 2,
+    critical: 2,
+    speed: 2,
+    life: 1,
+    resistance: 1,
+    defences: 1,
+    mana: -1,
+    minion: -2,
+  },
+  quiver: {
+    damage: 3,
+    critical: 3,
+    attack: 2,
+    elemental: 2,
+    speed: 2,
+    life: 2,
+    resistance: 1,
+    mana: -1,
+    minion: -2,
+  },
+  jewel: {
+    damage: 3,
+    critical: 3,
+    resistance: 2,
+    life: 2,
+    attribute: 2,
+    attack: 1,
+    speed: 1,
+    mana: -1,
+    minion: -1,
+  },
+  staff: caster,
+  wand: caster,
+  dagger: caster,
+  sceptre: { minion: 3, aura: 3, damage: 2, resistance: 2, attribute: 1, mana: -1, attack: -2 },
+};
+
+function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): number {
+  if (!['explicit', 'fractured', 'desecrated', 'crafted'].includes(row.tag)) return 0;
+  const key = row.key.toLowerCase();
+  const lookup = /surpassing chance to fire an additional/.test(key)
+    ? '#% surpassing chance to fire an additional arrow'
+    : key;
+  const [levels, fallback] = tiers[kind]?.[lookup] ?? [[], []];
+  const weights: Weights = profiles[kind] ?? attack;
+  // Only local armour bases convert defence tags into a displayed defence.
+  const tags = (row.tags?.length ? row.tags : fallback).map((t) =>
+    ['helmet', 'chest', 'boots', 'gloves', 'shield', 'buckler', 'focus'].includes(kind) &&
+    ['armour', 'evasion', 'energy shield', 'energy_shield'].includes(t)
+      ? 'defences'
+      : t,
+  );
+  const ranked = [...new Set(tags)].map((t) => weights[t] ?? 0).sort((a, b) => b - a);
+  // Only the three strongest tags contribute. A single strong tag gets a specificity bonus.
+  const relevance =
+    [0.75, 0.5, 0.25].reduce((n, f, i) => n + f * (ranked[i] ?? 0), 0) +
+    (ranked.length === 1 && ranked[0] >= 2 ? 0.5 : 0);
+  const tier = row.tier;
+  let strength = tier === 1 ? 2 : 1;
+  if (tier && levels.length >= tier) {
+    // A lower item level can put the top tiers out of reach.
+    const skipped = Math.min(tier - 1, levels.filter((l) => l > level).length);
+    strength = (2 * (levels.length - tier + 1)) / (levels.length - skipped);
+  }
+  let bonus = 0;
+  if (/level.*(melee|projectile|trap).*skill|^# to spirit/.test(key)) bonus = 3;
+  else if (/rarity of items|increased spirit|jewel.*radius/.test(key)) bonus = 2;
+  else if (/maximum energy shield$/.test(key)) bonus = 0.5;
+  else if (/life regeneration|life regenerated per second/.test(key)) bonus = -2;
+  const roll =
+    row.roll ??
+    (row.lo != null && row.hi != null && row.hi > row.lo && row.value != null
+      ? (row.value - row.lo) / (row.hi - row.lo)
+      : 0.5);
+  return Math.max(0, strength + relevance + Math.max(0, Math.min(1, roll)) * 0.5 + bonus);
+}
+
+// Transfer the best local affix to its displayed property instead of filtering twice.
+function localProperty(key: string, props: Set<string>): string | undefined {
+  if (/to attacks|to spells|global/.test(key)) return;
+  const rules: [string, RegExp][] = [
+    ['pdps', /increased physical damage$|^adds # to # physical damage$/],
+    ['edps', /^adds # to # (cold|fire|lightning) damage$/],
+    ['aps', /increased attack speed$/],
+    ['crit', /to critical hit chance$/],
+    ['ar', /to armour$|increased armour/],
+    ['ev', /evasion rating$/],
+    ['es', /energy shield$/],
+    ['spirit', /to spirit$/],
+    ['block', /block chance$/],
+  ];
+  return rules.find(([prop, re]) => props.has(prop) && re.test(key))?.[0];
+}
+
+export function suggestFilters(plan: PricePlan, range: number, tiers: Tiers): PricePlan | null {
   if (
     !plan.category ||
     plan.mode !== 'search' ||
@@ -114,137 +287,53 @@ export function suggestFilters(plan: PricePlan, range: number): PricePlan | null
     !/^(armour\.|accessory\.|weapon\.|jewel$)/.test(plan.category)
   )
     return null;
-
-  const rows = groupStats(plan.stats, range);
-  const jewel = plan.category === 'jewel';
-  const caster = /^weapon\.(wand|staff|sceptre)$/.test(plan.category);
-  const props = new Set(rows.filter((x) => x.kind === 'prop').map((x) => x.propKey));
-  const categories: [string, RegExp][] = [
-    ['elemental', /total_elemental_resistance|to (?:all |fire|lightning|cold).*resistance/],
-    ['chaos', /total_chaos_resistance|to chaos resistance/],
-    ['life', /total_life|to maximum life$/],
-    ['mana', /total_mana|to maximum mana$/],
-    ['move', /increased_movement_speed|increased movement speed$/],
-    ['attributes', /total_(all_)?attributes|to all attributes/],
-    ...['strength', 'dexterity', 'intelligence'].map((a): [string, RegExp] => [
-      a,
-      new RegExp('total_' + a + '|to ' + a + '$'),
-    ]),
-  ];
-  function group(row: StatFilter) {
-    const key = (row.key || '').toLowerCase();
-    if (row.kind === 'prop' && row.propKey)
-      return /^(p|e)?dps$/.test(row.propKey) ? 'damage' : row.propKey;
-    return categories.find(([, pattern]) => pattern.test(key))?.[0] || row.tradeId;
-  }
-  // Tier counts and tag weights are not exposed by the Guide. Use the best
-  // contributing affix for a pseudo and scale by its combined magnitude.
-  function quality(row: StatFilter) {
-    const tier = row.tier && row.tier > 0 ? Math.max(0.2, 2 - 0.24 * (row.tier - 1)) : 1;
-    return tier + 0.5 * Math.max(0, Math.min(1, row.roll ?? 0.5));
-  }
-  const candidates: { row: StatFilter; id: string; score: number }[] = [];
-  const pseudo = new Set(rows.filter((r) => r.tag === 'pseudo' && !r.hidden).map(group));
+  const kind = plan.category.split('.').pop()!;
+  const level = plan.filters.ilvl?.min ?? Infinity;
+  const props = new Set(plan.stats.flatMap((s) => (s.propKey ? [s.propKey] : [])));
+  const propertyScores = new Map<string, number>();
+  const originals = plan.stats.map((row) => {
+    const score = scoreMod(row, kind, level, tiers);
+    const prop = row.kind === 'stat' ? localProperty(row.key, props) : undefined;
+    if (prop) propertyScores.set(prop, Math.max(score, propertyScores.get(prop) ?? 0));
+    // Keep the source available under Hidden for manual refinement.
+    if (prop) return { ...row, score, hidden: true };
+    return { ...row, score };
+  });
+  const rows = groupStats(originals, range);
   for (const row of rows) {
+    if (row.propKey) row.score = propertyScores.get(row.propKey) ?? 0;
+    // Unused alternate pseudos (e.g. total ES) must not duplicate the affix on screen.
     if (
-      row.hidden ||
-      row.tag === 'rune' ||
-      row.tag === 'skill' ||
-      (row.kind !== 'prop' && !row.tradeId)
+      row.tag === 'pseudo' &&
+      !row.sourceKeys &&
+      !row.enabled &&
+      /^pseudo\.pseudo_(total_mana|total_energy_shield|increased_energy_shield)$/.test(row.key)
     )
-      continue;
-    const key = (row.key || '').toLowerCase();
-    const id = group(row);
-    const v = row.value ?? 0;
-    if ((row.value != null && v <= 0) || (row.tag !== 'pseudo' && pseudo.has(id))) continue;
-    let score = quality(row);
-    if (row.tag === 'pseudo') {
-      const sources = rows.filter(
-        (r) => r.kind === 'stat' && r.tag !== 'pseudo' && group(r) === id,
-      );
-      if (sources.length) score = Math.max(...sources.map(quality));
-    }
-    const scale = (target: number, base = 1) => base + Math.min(2, (v || 0) / target);
-    if (row.weights) score += 2.8 + Math.min(2, v / 25);
-    else if (row.kind === 'prop') {
-      if (id === 'damage') {
-        if (caster) continue;
-        const total = rows.find((r) => r.propKey === 'dps')?.value || v;
-        const dominant = rows.find(
-          (r) => ['pdps', 'edps'].includes(r.propKey ?? '') && (r.value ?? 0) >= total * 0.75,
-        );
-        if (row.propKey !== (dominant?.propKey || 'dps')) continue;
-        score += scale(350, 2);
-      } else if (['ar', 'ev', 'es', 'ward'].includes(id)) {
-        const chest = plan.category === 'armour.chest';
-        score += scale((id === 'es' ? 140 : 450) * (chest ? 2.5 : 1), id === 'es' ? 1.25 : 1);
-      } else if (id === 'spirit') score += scale(60, 2);
-      else if (id === 'block') score += scale(30);
-      else continue;
-    } else if (id === 'elemental') score += scale(35, 1.25);
-    else if (id === 'chaos') score += scale(24, 1.25);
-    else if (id === 'life') score += scale(90, 1.1);
-    else if (id === 'mana') score += scale(120, caster ? 1.3 : 0.7);
-    else if (id === 'move') score += scale(25, 2);
-    else if (id === 'attributes') score = 0.5 + v / 25 + ((row.sourceCount ?? 0) > 1 ? 1.3 : 0);
-    else if (['strength', 'dexterity', 'intelligence'].includes(id)) score += scale(30);
-    else if (
-      /regenerat|stun threshold|light radius|on kill|reduced attribute requirements/.test(key)
-    )
-      continue;
-    else if (/level.*skill|skill.*level|additional (?:arrow|projectile)|charm slot/.test(key))
-      score += 3;
-    else if (/jewel.*radius|radius.*jewel/.test(key)) score += 2;
-    else if (/rarity of items|spirit/.test(key)) {
-      if (props.has('spirit') && /spirit/.test(key)) continue;
-      score += 2;
-    } else if (/energy shield|armour|evasion/.test(key)) {
-      if (
-        (props.has('es') && /energy shield/.test(key)) ||
-        (props.has('ar') && /armour/.test(key)) ||
-        (props.has('ev') && /evasion/.test(key))
-      )
-        continue;
-      score += 1.8;
-    } else if (
-      /attack speed|physical damage|adds .*damage|elemental damage/.test(key) &&
-      (props.has('dps') || props.has('pdps')) &&
-      !caster &&
-      !/spells/.test(key)
-    )
-      continue;
-    else if (
-      /critical|speed|damage|penetrat|extra |multiplier|maximum .*resistance|maximum life|projectile|block/.test(
-        key,
-      )
-    )
-      score += 1.8;
-    else if (jewel || row.origin === 'fractured' || row.origin === 'corrupted') score += 1;
-    if (score >= 3) candidates.push({ row, id, score });
+      row.hidden = true;
+    const keys = row.sourceKeys;
+    if (keys)
+      row.score = Math.max(0, ...originals.filter((s) => keys.includes(s.key)).map((s) => s.score));
   }
-  const picks = new Map<string, StatFilter>();
-  for (const { id, row } of candidates.sort((a, b) => b.score - a.score)) {
-    if (!picks.has(id)) picks.set(id, row);
-    if (picks.size === 4) break;
-  }
-  // Keep native selection when we cannot identify a meaningful comparison.
-  if (!picks.size && !rows.some((r) => r.sourceCount)) return plan;
-  const selected = new Set(picks.values());
+  const selected = new Set(
+    rows
+      .filter((r) => !r.hidden && (r.score ?? 0) >= 3 && (r.kind === 'prop' || r.tradeId))
+      .sort((a, b) => b.score! - a.score!)
+      .slice(0, 4),
+  );
   return {
     ...plan,
-    smartComparison: true,
-    stats: rows.map((r) => {
-      const enabled = selected.has(r) || (!picks.size && !!r.sourceCount);
+    stats: rows.map((row) => {
       const min =
-        r.kind === 'stat' &&
-        r.value != null &&
-        r.value > 0 &&
-        r.min != null &&
-        r.option == null &&
-        !/charm slot|pseudo_number_of_/i.test(r.key)
-          ? smartMinimum(r.value, range)
-          : r.min;
-      return { ...r, enabled, min };
+        row.kind === 'stat' &&
+        row.value != null &&
+        row.value > 0 &&
+        row.min != null &&
+        row.option == null &&
+        !/charm slot|pseudo_number_of_/i.test(row.key)
+          ? smartMinimum(row.value, range)
+          : row.min;
+      return { ...row, min, enabled: selected.has(row) };
     }),
+    smartComparison: true,
   };
 }

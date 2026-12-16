@@ -5,6 +5,7 @@ import { TPipe } from '../../i18n/i18n';
 import { GameTextService } from '../game-text.service';
 import { PriceCheckState } from '../price-check.state';
 import { PriceService } from '../trade/price.service';
+import { displayScore } from './smart-filters';
 import type { StatFilter } from './interfaces';
 import { NumFieldComponent } from './num-field.component';
 
@@ -16,6 +17,7 @@ import { NumFieldComponent } from './num-field.component';
   styleUrl: './stat-list.component.scss',
 })
 export class StatListComponent {
+  protected readonly displayScore = displayScore;
   protected state = inject(PriceCheckState);
   protected svc = inject(PriceService);
   protected game = inject(GameTextService);

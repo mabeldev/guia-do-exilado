@@ -1155,6 +1155,7 @@ export const EN: Record<string, string> = {
   'set.price.private': 'Private league',
   'set.price.private.d': 'Fill in only if you play in a private league.',
   'set.price.private.ph': 'My League (PL12345)',
+  'price.scoreHint': 'Relevance score. Up to four filters scoring at least 3 are selected. Zero includes unranked modifiers.',
   'set.price.smart': 'Smart filters',
   'set.price.smart.d': 'Prioritizes up to four filters for rare and magic gear in mod searches. Overrides select all for these items.',
   'set.price.itemCopyHint': 'Turn off to keep copies made by other apps from opening the shortcuts menu. Price checks still work.',

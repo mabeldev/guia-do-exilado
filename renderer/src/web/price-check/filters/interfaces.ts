@@ -4,7 +4,9 @@ type StatKind = 'stat' | 'prop' | 'map';
 
 export interface StatFilter {
   weights?: string[];
-  sourceCount?: number;
+  sourceKeys?: string[];
+  score?: number;
+  tags?: string[];
   key: string;
   kind: StatKind;
   tradeId: string;

@@ -115,6 +115,7 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
       tag: hit.type as StatFilter['tag'],
       text,
       value: v,
+      tags: mod.tags?.toLowerCase().split(/\s*,\s*/).filter(Boolean),
       tier: mod.tier,
       roll: mod.roll,
       enabled: false,
@@ -145,6 +146,7 @@ function mergeStat(s: StatFilter, sum: Summed, id: string, values: number[], b: 
   sum.values = sum.values.map((x, i) => round2(x + values[i]));
   sum.lo = round2(sum.lo + b.lo);
   sum.hi = round2(sum.hi + b.hi);
+  if (mod.tags) s.tags = [...new Set([...(s.tags ?? []), ...mod.tags.toLowerCase().split(/\s*,\s*/)])];
   if (mod.tier != null) sum.tiers.push(mod.tier);
   if (mod.roll != null) sum.rolls.push(mod.roll);
   const v = value(sum.values)!;

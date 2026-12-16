@@ -23,7 +23,10 @@ const byName = (n) => fixtureText(fixtures, n);
 const EXACT = 0;
 const BROAD = 10;
 
-const { suggestFilters } = await import('../renderer/src/web/price-check/filters/smart-filters.ts');
+const { suggestFilters: rank, displayScore } = await import('../renderer/src/web/price-check/filters/smart-filters.ts');
+const { priceTiers } = await import('../dataParser/price-tiers.mjs');
+const tiers = priceTiers();
+const suggestFilters = (plan,range) => rank(plan,range,tiers);
 const { estimatePrice } = await import('../renderer/src/web/price-check/trade/estimate.ts');
 
 {
@@ -81,6 +84,9 @@ const { estimatePrice } = await import('../renderer/src/web/price-check/trade/es
       (x) => x.key,
     );
 
+  const rolled = (key, value, tier, lo, hi) => ({ ...stat(key, value, tier), lo, hi });
+  const score = (p, key) => Number(displayScore(p.stats.find((r) => r.key === key).score));
+
   test('filtros inteligentes: defesa, vida, atributos e resistências sem duplicar mods', () => {
     const ele = 'pseudo.pseudo_total_elemental_resistance';
     const helm = plan(
@@ -125,20 +131,24 @@ const { estimatePrice } = await import('../renderer/src/web/price-check/trade/es
     });
     const quiver = plan(
       [
-        stat('# to dexterity', 25, 3),
+        rolled('# to dexterity', 25, 3, 25, 27),
         stat('#% increased magnitude of poison you inflict', 21),
         attack('physical', 3032590688, 10, 13, 4),
         attack('fire', 1573130764, 23, 35, 1),
         attack('cold', 4067062424, 13, 20, 3),
-        stat('#% increased critical hit chance for attacks', 29, 3),
-        stat('bow attacks have #% surpassing chance to fire an additional projectile', 36, 2),
+        rolled('#% increased critical hit chance for attacks', 29, 3, 25, 29),
+        rolled('bow attacks have #% surpassing chance to fire an additional projectile', 36, 2, 25, 40),
       ],
       'armour.quiver',
     );
+    quiver.filters.ilvl.min = 79;
     const q = suggestFilters(quiver, 10);
     const weighted = (p) =>
       buildSearchQuery(p, 'online', '').query.stats.filter((g) => g.type.startsWith('weight'));
     assert.equal(keys(q).length, 4);
+    assert.equal(score(q, 'bow attacks have #% surpassing chance to fire an additional projectile'), 4.4);
+    assert.equal(score(q, '#% increased critical hit chance for attacks'), 5.1);
+    assert.equal(score(q, 'pseudo.pseudo_total_attributes'), 1.5);
     assert.equal(active(q).length, 2);
     assert(keys(q).some((k) => k.includes('critical')));
     assert(keys(q).some((k) => k.includes('projectile')));
@@ -178,6 +188,101 @@ const { estimatePrice } = await import('../renderer/src/web/price-check/trade/es
     assert.equal(mixed.stats.find((r) => r.weights).value, 16.5);
     assert.equal(weighted(quiver).length, 0);
   });
+  const implicit = (key, value) => ({ ...stat(key, value), tag: 'implicit' });
+  const atLevel = (p, level) => {
+    p.filters.ilvl.min = level;
+    return p;
+  };
+
+
+  test('amuleto: só raridade supera o corte, sem preencher as quatro vagas', () => {
+    const p = atLevel(
+      plan(
+        [
+          implicit('#% increased mana regeneration rate', 24),
+          rolled('# to maximum energy shield', 75, 2, 71, 79),
+          rolled('#% increased evasion rating', 11, 7, 10, 14),
+          rolled('#% increased maximum life', 6, 2, 5, 6),
+          rolled('# to intelligence', 31, 1, 31, 33),
+          rolled('#% to fire resistance', 26, 4, 26, 30),
+          rolled('#% increased rarity of items found', 18, 1, 15, 18),
+        ],
+        'accessory.amulet',
+      ),
+      80,
+    );
+    const rated = suggestFilters(p, 10);
+    assert.deepEqual(keys(rated), ['#% increased rarity of items found']);
+    assert.equal(score(rated, '# to maximum energy shield'), 2.6);
+    assert.equal(score(rated, '#% increased evasion rating'), 0.4);
+    assert.equal(score(rated, '#% increased maximum life'), 1.8);
+    assert.equal(score(rated, 'pseudo.pseudo_total_attributes'), 2.8);
+    assert.equal(score(rated, 'pseudo.pseudo_total_elemental_resistance'), 2.9);
+    assert.equal(score(rated, '#% increased rarity of items found'), 4.5);
+    assert.equal(score(rated, '#% increased mana regeneration rate'), 0);
+  });
+
+  test('arco: DPS, precisão e roubo de mana, sem o projétil implícito', () => {
+    // Reconstructed bounds, not an original clipboard export.
+    const item = {
+      quality: 0,
+      mods: [],
+      properties: [
+        { label: 'Physical Damage', value: '64-144' },
+        { label: 'Attacks per Second', value: '1.15' },
+      ],
+    };
+    const p = atLevel(
+      plan(
+        [
+          ...propertyFilters(item, 10),
+          implicit('bow attacks have #% surpassing chance to fire an additional projectile', 50),
+          rolled('# to accuracy rating', 214, 5, 168, 236),
+          rolled('#% increased physical damage', 87, 5, 85, 109),
+          rolled('leeches #% of physical damage as mana', 7.31, 2, 7, 7.9),
+          stat('#% increased attribute requirements', -25, 3),
+          rolled('# to dexterity', 31, 1, 31, 33),
+        ],
+        'weapon.bow',
+      ),
+      80,
+    );
+    const rated = applyQuality(suggestFilters(p, 10), item, 20, 10);
+    assert.deepEqual(keys(rated), [
+      'prop:pdps',
+      '# to accuracy rating',
+      'leeches #% of physical damage as mana',
+    ]);
+    assert.equal(rated.stats.find((r) => r.propKey === 'pdps').value.toFixed(1), '142.6');
+    assert.equal(score(rated, 'leeches #% of physical damage as mana'), 3.9);
+    assert.equal(score(rated, 'pseudo.pseudo_total_attributes'), 2);
+    assert.equal(score(rated, 'prop:pdps'), 4.9);
+    assert.equal(score(rated, '# to accuracy rating') >= 3, true);
+  });
+
+  test('aljava: vida por inimigo morto e velocidade T1 contam, crítico implícito não', () => {
+    const p = plan(
+      [
+        implicit('#% increased critical hit chance', 20),
+        rolled('#% increased attack speed', 14, 1, 14, 16),
+        rolled('gain # life per enemy killed', 44, 1, 41, 53),
+        {
+          ...stat('adds # to # fire damage to attacks', 48.5, 1),
+          tradeId: 'explicit.stat_1573130764',
+        },
+      ],
+      'armour.quiver',
+    );
+    const rated = suggestFilters(p, 10);
+    assert.deepEqual(keys(rated), [
+      'pseudo.pseudo_adds_elemental_damage_to_attacks',
+      '#% increased attack speed',
+      'gain # life per enemy killed',
+    ]);
+    assert.equal(score(rated, 'gain # life per enemy killed'), 4.1);
+    assert(rated.stats.every((r) => Number.isFinite(r.score)));
+  });
+
   test('estimativa local: descarta preços extremos, agrupa vendedores e aceita uma referência', () => {
     const estimate = (...prices) =>
       estimatePrice(

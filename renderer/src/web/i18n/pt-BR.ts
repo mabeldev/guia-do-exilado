@@ -1153,6 +1153,7 @@ export const PT_BR: Record<string, string> = {
   'set.price.private': 'Liga privada',
   'set.price.private.d': 'Preencha somente se estiver jogando em uma liga privada.',
   'set.price.private.ph': 'Minha Liga (PL12345)',
+  'price.scoreHint': 'Pontuação de relevância. Até quatro filtros com 3 pontos ou mais são selecionados. Zero inclui modificadores sem classificação.',
   'set.price.smart': 'Filtros inteligentes',
   'set.price.smart.d': 'Prioriza até quatro filtros para equipamentos raros e mágicos na busca por mods. Tem prioridade sobre marcar todos.',
   'set.price.itemCopyHint': 'Desative para evitar que cópias feitas por outros aplicativos abram o menu de atalhos. A consulta de preço continua funcionando.',
