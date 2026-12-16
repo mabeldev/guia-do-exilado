@@ -1,4 +1,4 @@
-import type { PricePlan, StatFilter } from './interfaces';
+import type { AffixSource, PricePlan, StatFilter } from './interfaces';
 
 // Trade supports a single total for attributes. Flat attack damage needs a weighted group.
 export function groupStats(stats: StatFilter[], range: number): StatFilter[] {
@@ -107,7 +107,31 @@ export function smartMinimum(value: number, range: number) {
 }
 
 type Weights = Record<string, number>;
-type Tiers = Record<string, Record<string, [number[], string[]]>>;
+interface Family {
+  levels: number[];
+  tags: string[];
+  family: string;
+  gen: number;
+  names: string[][];
+}
+export type Tiers = Record<string, Record<string, Family[]>>;
+
+function resolveFamily(entries: Family[], source: AffixSource) {
+  const name = source.name?.trim().toLowerCase();
+  const gen = source.side === 'prefix' ? 1 : source.side === 'suffix' ? 2 : 0;
+  const sameSide = entries.filter((e) => !gen || e.gen === gen);
+  const candidates = sameSide.length ? sameSide : entries;
+  const tier = source.tier;
+  const rank = (e: Family) =>
+    name && tier && e.names[tier - 1]?.includes(name)
+      ? 3
+      : name && e.names.some((names) => names.includes(name))
+        ? 2
+        : tier && tier <= e.levels.length
+          ? 1
+          : 0;
+  return [...candidates].sort((a, b) => rank(b) - rank(a) || b.levels.length - a.levels.length)[0];
+}
 const attack = {
   damage: 3,
   critical: 3,
@@ -218,14 +242,16 @@ const profiles: Record<string, Weights> = {
   sceptre: { minion: 3, aura: 3, damage: 2, resistance: 2, attribute: 1, mana: -1, attack: -2 },
 };
 
-function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): number {
-  if (!['explicit', 'fractured', 'desecrated', 'crafted'].includes(row.tag)) return 0;
+function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers, source: AffixSource) {
+  if (row.tag !== 'explicit') return { score: 0, breakdown: undefined };
   const key = row.key.toLowerCase();
   const hybrid = key.includes('\n');
   const lookup = /surpassing chance to fire an additional/.test(key)
     ? '#% surpassing chance to fire an additional arrow'
     : key;
-  const [levels, fallback] = tiers[kind]?.[lookup] ?? [[], []];
+  const family = resolveFamily(tiers[kind]?.[lookup] ?? [], source);
+  const levels = family?.levels ?? [],
+    fallback = family?.tags ?? [];
   const weights: Weights = profiles[kind] ?? attack;
   // Only local armour bases convert defence tags into a displayed defence.
   const tags = (row.tags?.length ? row.tags : fallback).map((t) =>
@@ -248,7 +274,14 @@ function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): n
     strength = (2 * (levels.length - tier + 1)) / (levels.length - skipped);
   }
   let bonus = 0;
-  if (/level.*(melee|projectile|trap).*skill|^# to spirit/.test(key)) bonus = 3;
+  if (family?.family === 'LifeRegeneration') bonus = -2;
+  else if (
+    family?.family === 'ItemFoundRarityIncrease' ||
+    family?.family === 'ItemFoundRarityIncreasePrefix' ||
+    family?.family === 'LocalIncreasedSpiritPercent'
+  )
+    bonus = 2;
+  else if (/level.*(melee|projectile|trap).*skill|^# to spirit/.test(key)) bonus = 3;
   else if (/rarity of items|increased spirit|jewel.*radius/.test(key)) bonus = 2;
   else if (/maximum energy shield$/m.test(key)) bonus = 0.5;
   else if (/life regeneration|life regenerated per second/.test(key)) bonus = -2;
@@ -257,7 +290,19 @@ function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): n
     (row.lo != null && row.hi != null && row.hi > row.lo && row.value != null
       ? (row.value - row.lo) / (row.hi - row.lo)
       : 0.5);
-  return Math.max(0, strength + relevance + Math.max(0, Math.min(1, roll)) * 0.5 + bonus);
+  const rollPoints = Math.max(0, Math.min(1, roll)) * 0.5;
+  return {
+    score: Math.max(0, strength + relevance + rollPoints + bonus),
+    breakdown: {
+      tier: strength,
+      tags: relevance,
+      roll: rollPoints,
+      bonus,
+      family: family?.family,
+      name: source.name,
+      side: source.side,
+    },
+  };
 }
 
 // Transfer the best local affix to its displayed property instead of filtering twice.
@@ -309,11 +354,12 @@ export function suggestFilters(plan: PricePlan, range: number, tiers: Tiers): Pr
         kind,
         level,
         tiers,
+        source,
       ),
     );
     const result: StatFilter = {
       ...row,
-      score: Math.max(0, ...scores),
+      ...scores.sort((a, b) => b.score - a.score)[0],
       sourceIds: sources.map((s) => s.id),
     };
     const prop = row.kind === 'stat' ? localProperty(row.key, props) : undefined;
@@ -333,7 +379,9 @@ export function suggestFilters(plan: PricePlan, range: number, tiers: Tiers): Pr
         ? originals.filter((s) => s.tag !== 'pseudo' && s.tag !== 'rune' && keys.includes(s.key))
         : undefined;
     if (sources?.length) {
-      row.score = Math.max(...sources.map((s) => s.score ?? 0));
+      const best = sources.reduce((a, b) => ((a.score ?? 0) >= (b.score ?? 0) ? a : b));
+      row.score = best.score;
+      row.breakdown = best.breakdown;
       row.sourceIds = [...new Set(sources.flatMap((s) => s.sourceIds ?? []))];
     }
     if (row.key === '# to maximum mana' && hasMana) row.hidden = true;
@@ -348,16 +396,33 @@ export function suggestFilters(plan: PricePlan, range: number, tiers: Tiers): Pr
   // A hybrid can contribute to multiple displayed properties, but should not
   // consume two slots unless the second filter includes another affix.
   const selected = new Set<StatFilter>();
-  const used = new Set<number>();
+  // Match each filter to one independent source. For example, the mana total
+  // can use flat mana while total attributes uses the same item's intelligence.
+  const owners = new Map<number, StatFilter>();
+  function reserve(row: StatFilter, visited: Set<number>): boolean {
+    for (const id of row.sourceIds ?? []) {
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const owner = owners.get(id);
+      if (!owner || reserve(owner, visited)) {
+        owners.set(id, row);
+        return true;
+      }
+    }
+    return false;
+  }
+  let weighted = 0;
+  // Stable ties: properties first, then the original affix order.
+  const order = (s: StatFilter) =>
+    s.kind === 'prop' ? -1 : Math.min(...(s.sourceIds ?? []).map((i) => (i < 0 ? -1 - i : i)));
   for (const row of rows
     .filter((r) => !r.hidden && (r.score ?? 0) >= 3 && (r.kind === 'prop' || r.tradeId))
-    .sort(
-      (a, b) => b.score! - a.score! || (a.sourceIds?.length ?? 0) - (b.sourceIds?.length ?? 0),
-    )) {
+    .sort((a, b) => b.score! - a.score! || order(a) - order(b))) {
+    if (row.weights && weighted >= 2) continue;
     const ids = row.sourceIds ?? [];
-    if (ids.length && ids.every((id) => used.has(id))) continue;
+    if (ids.length && !reserve(row, new Set())) continue;
+    if (row.weights) weighted++;
     selected.add(row);
-    ids.forEach((id) => used.add(id));
     if (selected.size === 4) break;
   }
   return {

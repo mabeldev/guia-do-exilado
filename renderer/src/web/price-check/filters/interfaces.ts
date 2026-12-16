@@ -5,6 +5,8 @@ type StatKind = 'stat' | 'prop' | 'map';
 export interface AffixSource {
   id: number;
   keys: string[];
+  name?: string;
+  side?: 'prefix' | 'suffix';
   tier?: number;
   tags?: string[];
   roll?: number;
@@ -17,6 +19,7 @@ export interface StatFilter {
   weights?: string[];
   sourceKeys?: string[];
   score?: number;
+  breakdown?: { tier:number; tags:number; roll:number; bonus:number; family?:string; side?:'prefix'|'suffix'; name?:string };
   tags?: string[];
   key: string;
   kind: StatKind;

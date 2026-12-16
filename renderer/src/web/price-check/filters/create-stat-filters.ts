@@ -93,7 +93,8 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
     if (values.length === 0 && stats.some((x) => x.tradeId === hit.id)) continue;
     // Preserve the original grouping before merging identical trade stats.
     const source: AffixSource = (item.advanced && affixes.get(mod)) || {
-      id: at, keys: [], tier: mod.tier, roll: mod.roll,
+      id: at, keys: [], tier: mod.tier, roll: mod.roll, name: mod.name,
+      side: mod.kind === 'prefix' || mod.kind === 'suffix' ? mod.kind : undefined,
       tags: mod.tags?.toLowerCase().split(/\s*,\s*/).filter(Boolean),
     };
     if (item.advanced) affixes.set(mod, source);

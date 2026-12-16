@@ -283,6 +283,38 @@ const { estimatePrice } = await import('../renderer/src/web/price-check/trade/es
     assert(rated.stats.every((r) => Number.isFinite(r.score)));
   });
 
+  test('mesmo texto de raridade distingue prefixo e sufixo e explica a pontuação', () => {
+    const key = '#% increased rarity of items found';
+    for (const [side, name, family] of [
+      ['prefix', "Hoarder's", 'ItemFoundRarityIncreasePrefix'],
+      ['suffix', 'of Archaeology', 'ItemFoundRarityIncrease'],
+    ]) {
+      const affix = { id: 1, side, name, keys: [key], tier: 1, roll: 1 };
+      const result = suggestFilters(
+        plan([{ ...stat(key, 18, 1), affixes: [affix] }], 'accessory.amulet'),
+        10,
+      ).stats[0];
+      assert.equal(result.breakdown.family, family);
+      assert.equal(result.breakdown.side, side);
+      const { tier, tags, roll, bonus } = result.breakdown;
+      assert.equal(result.score, tier + tags + roll + bonus);
+      assert.equal(result.score, 4.5);
+    }
+  });
+  test('seleção estável em empate, no máximo duas somas e apenas explícitos', () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({
+      ...stat('fixture' + i, 15, 1),
+      tags: ['damage'],
+      weights: i < 3 ? ['explicit.test'] : undefined,
+    }));
+    const result = suggestFilters(
+      plan([...rows, { ...rows[0], tag: 'crafted', key: 'crafted' }], 'weapon.bow'),
+      10,
+    );
+    assert.deepEqual(keys(result), ['fixture0', 'fixture1', 'fixture3', 'fixture4']);
+    assert.equal(result.stats.at(-1).score, 0);
+  });
+
   test('estimativa local: descarta preços extremos, agrupa vendedores e aceita uma referência', () => {
     const estimate = (...prices) =>
       estimatePrice(

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Keep only tier levels and tags in the renderer. Group each base separately
+// Keep affix identity alongside tier levels. Group each base separately
 // so the same family on several armour bases doesn't inflate the tier count.
 export function priceTiers() {
   const dir = path.resolve(import.meta.dirname, '../renderer/public/data/craft');
@@ -21,7 +21,11 @@ export function priceTiers() {
     const { kind, mods } = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     const byText = (index[names[kind] ?? kind] ??= {});
     for (const family of Object.values(Object.groupBy(mods, (m) => m.fam))) {
-      const levels = family.map((m) => m.lvl).sort((a, b) => b - a);
+      family.sort((a, b) => b.lvl - a.lvl);
+      const levels = family.map((m) => m.lvl);
+      const names = family.map((m) =>
+        [m.name?.en, m.name?.pt].filter(Boolean).map((s) => s.toLowerCase()),
+      );
       for (const m of family) {
         // Keep a hybrid affix under its full multi-line key, not as two independent rolls.
         if (!m.en) continue;
@@ -29,8 +33,13 @@ export function priceTiers() {
           .toLowerCase()
           .replace(/\(\d+(?:\.\d+)?[—–-]\d+(?:\.\d+)?\)|\d+(?:\.\d+)?/g, '#')
           .replace(/^\+/gm, '');
-        if (!byText[key] || levels.length > byText[key][0].length)
-          byText[key] = [levels, m.tags ?? []];
+        const entries = (byText[key] ??= []);
+        if (
+          !entries.some(
+            (e) => e.family === m.fam && e.gen === m.gen && e.levels.join() === levels.join(),
+          )
+        )
+          entries.push({ levels, tags: m.tags ?? [], family: m.fam, gen: m.gen, names });
       }
     }
   }
