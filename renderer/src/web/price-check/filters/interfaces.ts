@@ -2,7 +2,18 @@ export type Listing = 'securable' | 'available' | 'online' | 'any';
 
 type StatKind = 'stat' | 'prop' | 'map';
 
+export interface AffixSource {
+  id: number;
+  keys: string[];
+  tier?: number;
+  tags?: string[];
+  roll?: number;
+}
+
 export interface StatFilter {
+  // A single line may combine several affixes. An affix may also span several lines.
+  affixes?: AffixSource[];
+  sourceIds?: number[];
   weights?: string[];
   sourceKeys?: string[];
   score?: number;

@@ -23,12 +23,12 @@ export function priceTiers() {
     for (const family of Object.values(Object.groupBy(mods, (m) => m.fam))) {
       const levels = family.map((m) => m.lvl).sort((a, b) => b - a);
       for (const m of family) {
-        // Hybrid lines are ambiguous once the trade parser combines them.
-        if (!m.en || m.en.includes('\n')) continue;
+        // Keep a hybrid affix under its full multi-line key, not as two independent rolls.
+        if (!m.en) continue;
         const key = m.en
           .toLowerCase()
           .replace(/\(\d+(?:\.\d+)?[—–-]\d+(?:\.\d+)?\)|\d+(?:\.\d+)?/g, '#')
-          .replace(/^\+/, '');
+          .replace(/^\+/gm, '');
         if (!byText[key] || levels.length > byText[key][0].length)
           byText[key] = [levels, m.tags ?? []];
       }

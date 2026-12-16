@@ -1,7 +1,7 @@
 import type { PricePlan, StatFilter } from './interfaces';
 
 // Trade supports a single total for attributes. Flat attack damage needs a weighted group.
-function groupStats(stats: StatFilter[], range: number): StatFilter[] {
+export function groupStats(stats: StatFilter[], range: number): StatFilter[] {
   const physical = ['explicit.stat_3032590688', 'implicit.stat_3032590688'];
   const elemental = [
     'explicit.stat_1573130764',
@@ -221,6 +221,7 @@ const profiles: Record<string, Weights> = {
 function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): number {
   if (!['explicit', 'fractured', 'desecrated', 'crafted'].includes(row.tag)) return 0;
   const key = row.key.toLowerCase();
+  const hybrid = key.includes('\n');
   const lookup = /surpassing chance to fire an additional/.test(key)
     ? '#% surpassing chance to fire an additional arrow'
     : key;
@@ -228,6 +229,7 @@ function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): n
   const weights: Weights = profiles[kind] ?? attack;
   // Only local armour bases convert defence tags into a displayed defence.
   const tags = (row.tags?.length ? row.tags : fallback).map((t) =>
+    !hybrid &&
     ['helmet', 'chest', 'boots', 'gloves', 'shield', 'buckler', 'focus'].includes(kind) &&
     ['armour', 'evasion', 'energy shield', 'energy_shield'].includes(t)
       ? 'defences'
@@ -248,7 +250,7 @@ function scoreMod(row: StatFilter, kind: string, level: number, tiers: Tiers): n
   let bonus = 0;
   if (/level.*(melee|projectile|trap).*skill|^# to spirit/.test(key)) bonus = 3;
   else if (/rarity of items|increased spirit|jewel.*radius/.test(key)) bonus = 2;
-  else if (/maximum energy shield$/.test(key)) bonus = 0.5;
+  else if (/maximum energy shield$/m.test(key)) bonus = 0.5;
   else if (/life regeneration|life regenerated per second/.test(key)) bonus = -2;
   const roll =
     row.roll ??
@@ -290,36 +292,74 @@ export function suggestFilters(plan: PricePlan, range: number, tiers: Tiers): Pr
   const kind = plan.category.split('.').pop()!;
   const level = plan.filters.ilvl?.min ?? Infinity;
   const props = new Set(plan.stats.flatMap((s) => (s.propKey ? [s.propKey] : [])));
-  const propertyScores = new Map<string, number>();
-  const originals = plan.stats.map((row) => {
-    const score = scoreMod(row, kind, level, tiers);
+  const propertySources = new Map<string, StatFilter[]>();
+  const originals = plan.stats.map((row, index) => {
+    const sources = row.affixes ?? [
+      { id: -1 - index, keys: [row.key], tier: row.tier, tags: row.tags, roll: row.roll },
+    ];
+    const scores = sources.map((source) =>
+      scoreMod(
+        {
+          ...row,
+          key: source.keys.join('\n'),
+          tier: source.tier,
+          tags: source.tags,
+          roll: source.roll,
+        },
+        kind,
+        level,
+        tiers,
+      ),
+    );
+    const result: StatFilter = {
+      ...row,
+      score: Math.max(0, ...scores),
+      sourceIds: sources.map((s) => s.id),
+    };
     const prop = row.kind === 'stat' ? localProperty(row.key, props) : undefined;
-    if (prop) propertyScores.set(prop, Math.max(score, propertyScores.get(prop) ?? 0));
-    // Keep the source available under Hidden for manual refinement.
-    if (prop) return { ...row, score, hidden: true };
-    return { ...row, score };
+    if (prop) {
+      propertySources.set(prop, [...(propertySources.get(prop) ?? []), result]);
+      result.hidden = true;
+    }
+    return result;
   });
   const rows = groupStats(originals, range);
+  const hasMana = rows.some((r) => r.key === 'pseudo.pseudo_total_mana');
   for (const row of rows) {
-    if (row.propKey) row.score = propertyScores.get(row.propKey) ?? 0;
-    // Unused alternate pseudos (e.g. total ES) must not duplicate the affix on screen.
+    const keys = row.sourceKeys;
+    const sources = row.propKey
+      ? propertySources.get(row.propKey)
+      : keys
+        ? originals.filter((s) => s.tag !== 'pseudo' && s.tag !== 'rune' && keys.includes(s.key))
+        : undefined;
+    if (sources?.length) {
+      row.score = Math.max(...sources.map((s) => s.score ?? 0));
+      row.sourceIds = [...new Set(sources.flatMap((s) => s.sourceIds ?? []))];
+    }
+    if (row.key === '# to maximum mana' && hasMana) row.hidden = true;
     if (
       row.tag === 'pseudo' &&
-      !row.sourceKeys &&
+      !keys &&
       !row.enabled &&
-      /^pseudo\.pseudo_(total_mana|total_energy_shield|increased_energy_shield)$/.test(row.key)
+      /^pseudo\.pseudo_(total_energy_shield|increased_energy_shield)$/.test(row.key)
     )
       row.hidden = true;
-    const keys = row.sourceKeys;
-    if (keys)
-      row.score = Math.max(0, ...originals.filter((s) => keys.includes(s.key)).map((s) => s.score));
   }
-  const selected = new Set(
-    rows
-      .filter((r) => !r.hidden && (r.score ?? 0) >= 3 && (r.kind === 'prop' || r.tradeId))
-      .sort((a, b) => b.score! - a.score!)
-      .slice(0, 4),
-  );
+  // A hybrid can contribute to multiple displayed properties, but should not
+  // consume two slots unless the second filter includes another affix.
+  const selected = new Set<StatFilter>();
+  const used = new Set<number>();
+  for (const row of rows
+    .filter((r) => !r.hidden && (r.score ?? 0) >= 3 && (r.kind === 'prop' || r.tradeId))
+    .sort(
+      (a, b) => b.score! - a.score! || (a.sourceIds?.length ?? 0) - (b.sourceIds?.length ?? 0),
+    )) {
+    const ids = row.sourceIds ?? [];
+    if (ids.length && ids.every((id) => used.has(id))) continue;
+    selected.add(row);
+    ids.forEach((id) => used.add(id));
+    if (selected.size === 4) break;
+  }
   return {
     ...plan,
     stats: rows.map((row) => {

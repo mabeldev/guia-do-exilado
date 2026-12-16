@@ -314,6 +314,184 @@ const { estimatePrice } = await import('../renderer/src/web/price-check/trade/es
   });
 }
 
+const { comparableStats, distanceToItem } =
+  await import('../renderer/src/web/price-check/trade/comparable.ts');
+const { toTip } = await import('../renderer/src/web/price-check/trade/price-tip.ts');
+const entries = (type, templates) => ({
+  id: type,
+  entries: templates.map((text, i) => ({ text, id: type + '.stat_' + (i + 1) })),
+});
+const testData = await makePriceData({
+  items: [],
+  static: [],
+  stats: [
+    entries('explicit', [
+      '+# to maximum Mana',
+      '+# to Intelligence',
+      '#% increased Movement Speed',
+      '+#% to Cold Resistance',
+      '+# to Evasion Rating',
+      '+# to maximum Energy Shield',
+      '#% increased Physical Damage',
+      'Leeches #% of Physical Damage as Life',
+      '#% reduced Freeze Duration on you',
+    ]),
+    entries('implicit', ['#% increased Bolt Speed']),
+  ],
+});
+const prices = (...divs) => divs.map((div, i) => ({ div, account: 'seller' + i }));
+const evidence = (plan) => ({ plan, simplified: false, likelyFixed: false });
+
+test('Steelpoint Shoes: híbrido compartilha nota, mana e atributos ficam na busca', () => {
+  const raw = `Item Class: Boots
+Rarity: Rare
+Fixture
+Steelpoint Shoes
+--------
+Quality: +20% (augmented)
+Evasion Rating: 175 (augmented)
+Energy Shield: 54 (augmented)
+--------
+Item Level: 81
+--------
+{ Prefix Modifier "Mana" (Tier: 6) — Mana }
++36(35-54) to maximum Mana
+{ Suffix Modifier "Intelligence" (Tier: 1) — Attribute }
++33(31-33) to Intelligence
+{ Prefix Modifier "Speed" (Tier: 2) — Speed }
+30% increased Movement Speed
+{ Suffix Modifier "Cold" (Tier: 2) — Elemental, Cold, Resistance }
++38(36-40)% to Cold Resistance
+{ Prefix Modifier "Hybrid" (Tier: 2) — Evasion, Energy Shield }
++60(42-64) to Evasion Rating
++17(16-21) to maximum Energy Shield
+{ Suffix Modifier "Freeze" (Tier: 4) — Cold }
+41% reduced Freeze Duration on you`;
+  const item = parseItem(raw);
+  const plan = suggestFilters(buildPlan(item, testData, 10), 10);
+  const picked = plan.stats.filter((s) => s.enabled);
+  assert.deepEqual(
+    picked.map((s) => [s.key, s.value, displayScore(s.score)]),
+    [
+      ['pseudo.pseudo_total_attributes', 33, '3.3'],
+      ['pseudo.pseudo_total_elemental_resistance', 38, '3.8'],
+      ['pseudo.pseudo_total_mana', 102, '3.3'],
+      ['pseudo.pseudo_increased_movement_speed', 30, '5.0'],
+    ],
+  );
+  const defences = plan.stats.filter((s) => s.kind === 'prop');
+  assert.deepEqual(
+    defences.map((s) => displayScore(s.score)),
+    ['2.4', '2.4'],
+  );
+  assert.deepEqual(defences[0].sourceIds, defences[1].sourceIds);
+  assert(!buildSearchQuery(plan, 'securable').query.filters.equipment_filters);
+  const tip = toTip({
+    name: 'Fixture',
+    typeLine: 'Steelpoint Shoes',
+    explicitMods: [
+      '+36 to maximum Mana',
+      '+33 to Intelligence',
+      '30% increased Movement Speed',
+      '+38% to Cold Resistance',
+    ],
+  });
+  const comparable = comparableStats({ tip, quality: 20 }, item, plan, testData);
+  assert.equal(distanceToItem(plan.stats, comparable), 0);
+  const broad = estimatePrice(prices(...Array(10).fill(1)), 10000, evidence(plan));
+  assert.equal(broad.reason, 'broad');
+  assert.equal(broad.floor, 1);
+  assert.equal(broad.mid, null);
+  assert.equal(broad.level, 'low');
+});
+
+test('Flexed Crossbow: roubo de vida e DPS corrigido, sem velocidade implícita', () => {
+  const item = parseItem(`Item Class: Crossbows
+Rarity: Magic
+Flexed Crossbow
+--------
+Physical Damage: 112-224 (augmented)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.60
+Reload Time: 0.85
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+29(20-30)% increased Bolt Speed
+--------
+{ Prefix Modifier "Physical" (Tier: 3) — Damage, Physical, Attack }
+149(135-154)% increased Physical Damage
+{ Suffix Modifier "Life" (Tier: 1) — Life, Physical, Attack }
+Leeches 9.86(9-9.9)% of Physical Damage as Life`);
+  const plan = applyQuality(suggestFilters(buildPlan(item, testData, 10), 10), item, 20, 10);
+  assert.deepEqual(
+    plan.stats.filter((s) => s.enabled).map((s) => [s.key, displayScore(s.score)]),
+    [
+      ['prop:pdps', '5.8'],
+      ['leeches #% of physical damage as life', '5.2'],
+    ],
+  );
+  const q = buildSearchQuery(plan, 'securable').query;
+  assert.equal(q.filters.equipment_filters.filters.pdps.min, 289.4);
+  assert.equal(q.stats[0].filters.find((f) => !f.disabled).value.min, 8.87);
+  const tip = toTip({
+    typeLine: 'Flexed Crossbow',
+    properties: [
+      { name: 'Physical Damage', values: [['112-224', 1]] },
+      { name: 'Attacks per Second', values: [['1.60', 0]] },
+    ],
+    explicitMods: ['Leeches 9.86% of Physical Damage as Life'],
+  });
+  assert.equal(
+    distanceToItem(plan.stats, comparableStats({ tip, quality: 0 }, item, plan, testData)),
+    0,
+  );
+  const single = estimatePrice(prices(2), 1, evidence(plan));
+  assert.deepEqual([single.reason, single.floor, single.level], ['single', 2, 'low']);
+});
+
+test('estimativa: escolhe comparáveis por proximidade e separa piso e confiança', () => {
+  const plan = {
+    stats: [
+      { enabled: true, sourceIds: [0], score: 4 },
+      { enabled: true, sourceIds: [1], score: 3.2 },
+    ],
+  };
+  const offers = prices(...Array(10).fill(1), ...Array(10).fill(9)).map((r) => ({
+    ...r,
+    distance: r.div === 1 ? 0.5 : 0.02,
+  }));
+  const estimate = estimatePrice(
+    [
+      ...offers,
+      { div: 0.01, account: 'gone', gone: true },
+      { div: 0.05, account: 'mine', mine: true },
+    ],
+    20,
+    evidence(plan),
+  );
+  assert.deepEqual([estimate.floor, estimate.mid, estimate.level], [1, 9, 'mid']);
+  const close = offers.map(o => ({...o, div: 9, distance: 0.01}));
+  assert.equal(estimatePrice(close, 20, evidence(plan)).level, 'high');
+  assert.equal(estimatePrice(close, 20, evidence(plan)).n, 20);
+  assert.equal(estimatePrice(offers.slice(0, 10), 10, evidence(plan)).mid, null);
+  assert.equal(estimatePrice(offers, 20, { ...evidence(plan), simplified: true }).level, 'low');
+  assert.equal(estimatePrice(offers, 20, { ...evidence(plan), likelyFixed: true }).mid, null);
+  assert.equal(estimatePrice(offers, 20, evidence({ stats: plan.stats.slice(0, 1) })).level, 'low');
+  assert.equal(
+    estimatePrice(
+      [
+        { account: 'X', div: 4 },
+        { account: 'x', div: 1 },
+      ],
+      2,
+    ).floor,
+    1,
+  );
+  assert.equal(estimatePrice(prices(NaN, 0, null, Infinity), 4), null);
+});
+
 // Range sanity shared by every plan.
 function checkRanges(label, plan, range) {
   for (const s of plan.stats) {

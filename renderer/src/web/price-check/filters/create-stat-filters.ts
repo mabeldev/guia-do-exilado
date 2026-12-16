@@ -1,4 +1,4 @@
-import type { StatFilter } from './interfaces';
+import type { AffixSource, StatFilter } from './interfaces';
 import { bounds, lineText, typesFor, value, withRange } from './util';
 import { CLASS_TO_CATEGORY, canonicalClass } from './item-classes';
 import type { ItemMod, ModPart, ParsedItem } from '../../../parser/item-parser';
@@ -48,6 +48,7 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
   // No mod comes checked: only pseudo mods (resistances, life) and important properties.
   const stats: StatFilter[] = [];
   const unmatched: string[] = [];
+  const affixes = new Map<ItemMod, AffixSource>();
   const summed = new Map<StatFilter, Summed>();
   // Weapons and armour pieces carry the "(Local)" version of attack speed, accuracy and defences (quivers do not).
   const category = CLASS_TO_CATEGORY[canonicalClass(item.itemClass)] ?? '';
@@ -90,6 +91,23 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
     const { hit, key, values } = match;
     // Repeated line without a number (e.g. two "Legacy of Silver" on Mageblood): a single filter.
     if (values.length === 0 && stats.some((x) => x.tradeId === hit.id)) continue;
+    // Preserve the original grouping before merging identical trade stats.
+    const source: AffixSource = (item.advanced && affixes.get(mod)) || {
+      id: at, keys: [], tier: mod.tier, roll: mod.roll,
+      tags: mod.tags?.toLowerCase().split(/\s*,\s*/).filter(Boolean),
+    };
+    if (item.advanced) affixes.set(mod, source);
+    if (!source.keys.length && mod.lines.length > 1 && item.advanced) {
+      // Weight by the width of each roll, not by the number of lines.
+      let span = 0, offset = 0;
+      for (const part of mod.lines.flat()) {
+        if (part.value == null || part.min == null || part.max == null || part.min === part.max) continue;
+        span += Math.abs(part.max - part.min);
+        offset += Math.abs(part.value - part.min);
+      }
+      if (span) source.roll = offset / span;
+    }
+    source.keys.push(key);
     const v = value(values);
     // Like EE2: tablets and charm slots are searched at the exact value (2 slots must not bring 1-slot belts).
     const pct = item.itemClass === 'Tablets' || /charm slot/i.test(key) ? 0 : range;
@@ -98,6 +116,7 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
     const b = raw && hit.negate ? { lo: -raw.hi, hi: -raw.lo } : raw;
     const same = values.length ? stats.find((x) => x.kind === 'stat' && x.key === key && statGroup(x.tag) === statGroup(hit.type) && summed.get(x)?.values.length === values.length) : undefined;
     if (same) {
+      if (!same.affixes?.includes(source)) (same.affixes ??= []).push(source);
       mergeStat(same, summed.get(same)!, hit.id, values, b ?? { lo: v!, hi: v! }, mod, data, pct, ctx);
       continue;
     }
@@ -115,7 +134,8 @@ export function createStatFilters(item: ParsedItem, data: PriceDataService, rang
       tag: hit.type as StatFilter['tag'],
       text,
       value: v,
-      tags: mod.tags?.toLowerCase().split(/\s*,\s*/).filter(Boolean),
+      affixes: [source],
+      tags: source.tags,
       tier: mod.tier,
       roll: mod.roll,
       enabled: false,
@@ -146,7 +166,6 @@ function mergeStat(s: StatFilter, sum: Summed, id: string, values: number[], b: 
   sum.values = sum.values.map((x, i) => round2(x + values[i]));
   sum.lo = round2(sum.lo + b.lo);
   sum.hi = round2(sum.hi + b.hi);
-  if (mod.tags) s.tags = [...new Set([...(s.tags ?? []), ...mod.tags.toLowerCase().split(/\s*,\s*/)])];
   if (mod.tier != null) sum.tiers.push(mod.tier);
   if (mod.roll != null) sum.rolls.push(mod.roll);
   const v = value(sum.values)!;
